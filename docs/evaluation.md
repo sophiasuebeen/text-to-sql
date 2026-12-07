@@ -10,13 +10,26 @@ This is a custom metric. It is not directly comparable to published Spider score
 
 | Rule | Behavior |
 |---|---|
-| Columns | Compared by position; names ignored; column counts must match, even for empty results |
+| Columns | Names ignored; column counts must match, even for empty results. Model predictions match if **some reordering of their columns** matches (`column_order: any`, as in Spider's test-suite evaluation); the reference audit still compares by position |
 | Row order | Multiset comparison (duplicates kept), unless the audited reference has a top-level `ORDER BY` |
 | Numbers | Exact decimal of the stored value, rounded to 6 places, round-half-even; `1` equals `1.0`; `-0` equals `0`; integers never pass through float |
 | Text | Case-sensitive |
 | NULL | Equals only NULL |
 | Types | Typed values, so text `"1"` differs from number `1`; mixed-type columns never need sorting |
 | Non-finite | NaN and infinity are unsupported; the outcome is recorded as such |
+
+The column-order rule was adopted on 2026-12-07, after dev results existed and before
+any test evaluation. It applies identically to every model and run. Runs scored
+earlier used positional columns; their `run.json` has no `column_order` field.
+Rescore them before comparing (no GPU needed):
+
+```bash
+python -m text_to_sql.evaluation.rescore \
+  --run /content/drive/MyDrive/text-to-sql/artifacts/full-e3-dev \
+  --output /content/drive/MyDrive/text-to-sql/artifacts/full-e3-dev-colany
+```
+
+The rescored directory's `summary.json` lists the examples whose verdict changed.
 
 ## Reference query validation (`evaluation/reference.py`)
 
