@@ -6,3 +6,4 @@ transformers
 peft
 bitsandbytes
 accelerate
+gradio
