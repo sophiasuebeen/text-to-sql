@@ -231,3 +231,162 @@ adjudications and total compute accounting remain outstanding before official
 scoring and further experiment allocation. Total GPU time must include failed
 attempts, initialization, evaluation, and interrupted sessions; it is not inferred
 from the last invocation's runtime.
+
+
+## 2026-11-30 — Continuation runs e2 and e3 completed
+
+Two further one-epoch runs continued from the previous adapter:
+`qlora-r16-lr2e-4-full-e2-incremental` (parent: e1) and
+`qlora-r16-lr2e-4-full-e3-incremental` (parent: e2), for three cumulative epochs.
+Each started from the parent's final adapter weights with a **fresh optimizer and a
+new one-epoch cosine schedule**, keeping the seed, learning rate (2e-4) and all other
+settings; only `run_name` and `save_steps` (20) differ from the e1 configuration.
+
+e3 reported `state=complete`, 377/377 steps, at `2026-11-30T15:50:25+00:00`; its last
+invocation took 3,761 s with 8.9 GiB peak GPU memory. Both runs have a `final/`
+export with a completion marker and checksum manifest. Total compute for these runs
+was not compiled.
+
+
+## 2026-12-07 — Dev evaluation of e1 and e3, column-order rescoring, error analysis, loss curves
+
+### Dev evaluation
+
+Both adapters were scored with `compare_dev` on the same fixed dev subset as the
+smoke run (278 eligible questions, 14 held-out databases), with identical decoding
+and budgets. Scores in this table use the **positional** column rule in force when
+they were produced:
+
+| Adapter | Baseline | Adapter | Difference | DB-bootstrap 95% interval |
+|---|---:|---:|---:|---|
+| full-e1 | 168/278 (60.43%) | 174/278 (62.59%) | +2.16 pp | −2.86 to +6.94 pp |
+| full-e3 | 168/278 (60.43%) | 182/278 (65.47%) | +5.04 pp | 0.00 to +9.71 pp |
+
+- The baseline was identical in both runs for all 278 questions, so the two adapter
+  rows are measured against the same reference point.
+- e1: one invocation, 1,698.89 s, peak 1.26 GiB.
+- e3 stopped at 200/278 with `FileNotFoundError` on a database that was present
+  before and after; the T4 VM was lost around the same time, so the most likely
+  cause is a transient Drive failure. A new T4 session resumed with `--resume`,
+  rescored the 200 saved pairs and generated the remaining 78 (478.49 s, peak
+  1.21 GiB). Compute for the failed invocation was not recorded.
+
+### Column-order rescoring
+
+Reading errors showed predictions that returned the right columns in a different
+order (e.g. `count(*), origin` vs `origin, count(*)`), which the positional rule
+marked wrong. Model scoring was changed to accept any column order, as Spider's
+test-suite evaluation does (PR #11). **This rule was adopted after the dev results
+above were known**; it applies identically to all models and was fixed before any
+test evaluation. Both runs were rescored on CPU with `text_to_sql.evaluation.rescore`:
+
+| | Positional | Any column order | Verdicts changed |
+|---|---:|---:|---:|
+| Baseline | 168 (60.43%) | 176 (63.31%) | 8 |
+| full-e1 | 174 (62.59%) | 180 (64.75%) | 6 |
+| full-e3 | 182 (65.47%) | 191 (68.71%) | 9 |
+
+| Paired comparison (any column order) | Difference | DB-bootstrap 95% interval |
+|---|---:|---|
+| e1 − baseline | +1.44 pp | −3.80 to +6.08 pp |
+| e3 − baseline | +5.40 pp | +0.35 to +9.78 pp |
+| e3 − e1 | +3.96 pp | +1.48 to +6.04 pp |
+
+Under the positional rule e3 − e1 was +2.88 pp (+0.38 to +5.09 pp). The e3 − baseline
+interval excludes zero only under the new rule; given when the rule was adopted, treat
+the dev results as diagnostics and rely on the single final test run for the claim.
+Rescored outputs are in `artifacts/full-e1-dev-colany/` and `full-e3-dev-colany/`;
+the original directories are unchanged.
+
+### Error analysis (e3, positional scoring)
+
+| Outcome | Baseline | e1 | e3 |
+|---|---:|---:|---:|
+| Correct | 168 | 174 | 182 |
+| Executed, wrong result | 47 | 71 | 68 |
+| SQL error | 62 | 33 | 27 |
+| No SQL | 1 | 0 | 1 |
+
+Training mainly removed execution errors (62 → 27); some of those predictions now
+run but return the wrong result. Remaining e3 SQL errors are mostly wrong table
+aliases or columns and ambiguous column names.
+
+| | e3 correct | e3 wrong |
+|---|---:|---:|
+| Baseline correct | 143 | 25 |
+| Baseline wrong | 39 | 71 |
+
+Against e1, e3 fixed 21 questions and lost 13; 65 questions are wrong for all three
+models. Per database, `movie_1` stayed at 7/23 for all three and `local_govt_mdm` fell
+from 8/14 (baseline) to 5/14 (e1 and e3).
+
+A random sample of 25 of e3's 68 "executed, wrong result" predictions (seed
+20261207) was labeled by cause:
+
+| Cause | Count |
+|---|---:|
+| Query logic (wrong direction, missing `DISTINCT`, AND/OR, missing condition) | 11 |
+| Same columns in a different order | 4 |
+| Wrong reference query | 3 |
+| Schema linking (wrong join key or table) | 3 |
+| Value format (e.g. `"Fall 2009"` for separate semester and year columns) | 2 |
+| Ambiguous question | 2 |
+
+The labels are one annotator's judgment and the sample proportions carry roughly
+±10 pp uncertainty. Value mismatches were less common than expected, so adding
+column sample values to the prompt is unlikely to be the largest lever. Wrong
+references are recorded in the [data card](data-card.md), not excluded.
+
+### Loss diagnostics
+
+Teacher-forced per-token loss on fixed seeded subsets of 64 train and 64 dev
+examples. The analysis scripts are not in this repository.
+
+**Actual adapters by epoch:**
+
+| Epochs | Train loss | Dev loss | Dev accuracy (any column order) |
+|---:|---:|---:|---:|
+| 0 (adapter off) | 0.367 | 0.364 | 63.31% |
+| 1 (e1) | 0.111 | 0.190 | 64.75% |
+| 2 (e2) | 0.072 | 0.212 | not evaluated |
+| 3 (e3) | 0.045 | 0.240 | 68.71% |
+
+Train loss keeps falling while dev loss is lowest after one epoch, yet dev accuracy
+keeps rising. A likely reading is growing overconfidence on wrong tokens, which loss
+penalizes and accuracy ignores. Dev loss is therefore not a reliable stopping
+criterion here; selection should use execution accuracy.
+
+**Interpolation line** from e3 (x = 0) to the untrained adapter (x = 1),
+`phi(x) = phi_e3 + x (phi_0 - phi_e3)`:
+
+| x | −0.5 | −0.25 | 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Train | 0.541 | 0.088 | **0.045** | 0.083 | 0.141 | 0.210 | 0.367 |
+| Dev | 0.876 | 0.381 | 0.240 | **0.195** | 0.197 | 0.232 | 0.364 |
+
+- x = 1 reproduces the adapter-off loss exactly, confirming the untrained adapter was
+  regenerated correctly. Points x = 1.25 and 1.5 were not computed (session lost).
+- Along this line e3 is the train minimum, while dev loss is lowest at x ≈ 0.25–0.5.
+  e1 and e2 lie 58% and 79% off the line, so the actual training path was strongly
+  curved; x < 0 is an extrapolation, not a prediction of further training.
+- Shrinking the adapter toward its initialization (as in WiSE-FT weight
+  interpolation) is a possible experiment. Choosing x on the same dev subset would
+  bias the estimate, so selection and measurement need separate data.
+
+### Operations
+
+T4 sessions were lost three times during this work (the e3 evaluation once, the
+loss line twice); Drive remained readable from a CPU session each time, and every
+job resumed from its saved results. `colab exec` calls also hung intermittently
+while a detached job kept running; downloading the job's log with `colab download`
+worked when `exec` did not.
+
+### Interpretation and next steps
+
+- Three epochs beat one on dev accuracy (+3.96 pp, interval excluding zero), but the
+  per-epoch gain is shrinking and the train–dev loss gap is widening. Another epoch
+  is not the obvious next step.
+- The largest error categories are query logic and schema linking. Candidate next
+  experiments: adapter interpolation toward initialization, or more expressive
+  adapters (e.g. MLP targets), each scored on dev with the current rules.
+- The test split remains untouched and will be evaluated once, for the final setup.
