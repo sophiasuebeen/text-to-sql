@@ -22,7 +22,7 @@ from ..model.predict import Prediction, SQLPredictor, export_identity
 from ..sql.executor import Limits
 from .metrics import accuracy, macro_accuracy, paired_cluster_bootstrap
 from .reference import ReferenceCache, reference_cache_key
-from .score import score_prediction
+from .score import COLUMN_ORDER, score_prediction
 
 
 def select_examples(phase1: Path, max_examples: int | None = None) -> tuple[list[dict], list[dict]]:
@@ -85,24 +85,9 @@ def select_training_examples(
     return examples, exclusions, info
 
 
-def compare_dev(
-    *, adapter: Path, data_config: Path, output: Path,
-    max_examples: int | None = None, max_context: int = 2048, max_new_tokens: int = 256,
-    resume: bool = False,
-    train_smoke_config: Path | None = None,
-) -> dict:
-    cfg = yaml.safe_load(data_config.read_text())
+def load_references(cfg: dict, examples: list[dict]) -> tuple[dict, Limits, dict, dict]:
+    """Verify the pinned reference audit and databases; return audited references per example."""
     phase1 = Path(cfg["output_dir"])
-    selection_info = None
-    if train_smoke_config is not None:
-        if max_examples is not None:
-            raise ValueError("do not limit the reconstructed training selection with max_examples")
-        examples, exclusions, selection_info = select_training_examples(
-            adapter=adapter, training_config=train_smoke_config,
-            phase1=phase1, spider_root=Path(cfg["spider_root"]),
-        )
-    else:
-        examples, exclusions = select_examples(phase1, max_examples)
     integrity = json.loads((phase1 / "integrity_summary.json").read_text())
     if integrity["comparator_defects"] or integrity["unpinned_dry_run"]:
         raise ValueError("reference validation has defects or was an unpinned dry run")
@@ -126,6 +111,44 @@ def compare_dev(
         if reference is None or not reference.eligible:
             raise ValueError(f"missing eligible reference cache record: {example['example_id']}")
         references[example["example_id"]] = reference
+    return integrity, limits, references, schemas
+
+
+def summarize(examples: list[dict], flags: dict[str, list[bool]]) -> dict:
+    """Accuracy, macro accuracy and the paired database bootstrap for one scored run."""
+    db_ids = [r["db_id"] for r in examples]
+    return {
+        "n_examples": len(examples),
+        "column_order": COLUMN_ORDER,
+        "baseline_accuracy": accuracy(flags["baseline"]),
+        "adapter_accuracy": accuracy(flags["adapter"]),
+        "baseline_macro_accuracy": macro_accuracy(db_ids, flags["baseline"]),
+        "adapter_macro_accuracy": macro_accuracy(db_ids, flags["adapter"]),
+        "paired_bootstrap": asdict(paired_cluster_bootstrap(
+            db_ids, flags["baseline"], flags["adapter"], seed=20261110,
+        )),
+    }
+
+
+def compare_dev(
+    *, adapter: Path, data_config: Path, output: Path,
+    max_examples: int | None = None, max_context: int = 2048, max_new_tokens: int = 256,
+    resume: bool = False,
+    train_smoke_config: Path | None = None,
+) -> dict:
+    cfg = yaml.safe_load(data_config.read_text())
+    phase1 = Path(cfg["output_dir"])
+    selection_info = None
+    if train_smoke_config is not None:
+        if max_examples is not None:
+            raise ValueError("do not limit the reconstructed training selection with max_examples")
+        examples, exclusions, selection_info = select_training_examples(
+            adapter=adapter, training_config=train_smoke_config,
+            phase1=phase1, spider_root=Path(cfg["spider_root"]),
+        )
+    else:
+        examples, exclusions = select_examples(phase1, max_examples)
+    integrity, limits, references, schemas = load_references(cfg, examples)
 
     if resume:
         if not (output / "run.json").is_file():
@@ -137,6 +160,7 @@ def compare_dev(
         "provisional_dev_diagnostic": train_smoke_config is None,
         "adapter_identity": predictor.identity,
         "evaluator_version": EVALUATOR_VERSION,
+        "column_order": COLUMN_ORDER,
         "reference_validation": integrity,
         "input_hashes": {name: sha256_file(phase1 / name) for name in
                          ["examples.jsonl", "dev_subset.json", "exclusions.jsonl", "databases.json"]},
@@ -200,14 +224,8 @@ def compare_dev(
             print(f"{i}/{len(examples)} baseline={sum(flags['baseline'])}/{i} "
                   f"adapter={sum(flags['adapter'])}/{i}", flush=True)
     summary = {
-        "provisional_dev_diagnostic": train_smoke_config is None, "n_examples": len(examples),
-        "baseline_accuracy": accuracy(flags["baseline"]),
-        "adapter_accuracy": accuracy(flags["adapter"]),
-        "baseline_macro_accuracy": macro_accuracy([r["db_id"] for r in examples], flags["baseline"]),
-        "adapter_macro_accuracy": macro_accuracy([r["db_id"] for r in examples], flags["adapter"]),
-        "paired_bootstrap": asdict(paired_cluster_bootstrap(
-            [r["db_id"] for r in examples], flags["baseline"], flags["adapter"], seed=20261110,
-        )),
+        "provisional_dev_diagnostic": train_smoke_config is None,
+        **summarize(examples, flags),
         "elapsed_seconds": round(time.monotonic() - started, 2),
         "timing_scope": "this invocation only, including rescoring saved predictions",
         "resumed_examples": len(completed),

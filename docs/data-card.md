@@ -37,3 +37,18 @@ Google Drive.
 
 - Spider is public, so the base model may have seen it during pretraining.
 - Small databases can make a wrong query return the right rows by coincidence.
+- Some dev reference queries are wrong. They were found while reading model errors
+  after dev scores existed, so they are **recorded, not excluded**: excluding them now
+  would be a decision made with knowledge of which model each one favors. Every model
+  is scored against the same references, so paired comparisons stay fair; absolute
+  accuracy is slightly understated.
+
+  | Example IDs | Database | Defect |
+  |---|---|---|
+  | train-01220, train-01221, train-01232 | apartment_rentals | Selects `booking_start_date` twice; the question asks for start and end dates |
+  | train-01448 | college_2 | Aggregates over all instructors, then `ORDER BY budget LIMIT 1`; the question asks for the highest-budget department only |
+  | train-06795, train-06796, train-06802 | activity_1 | Join condition `T2.actid = T2.actid` compares a column with itself |
+
+  Found in a random sample of 25 of e3's 68 "executed but wrong" dev predictions
+  (seed 20261207); IDs sharing the same defect were added by a text search of the
+  dev references. The test split was not inspected.

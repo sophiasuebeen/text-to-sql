@@ -11,6 +11,12 @@ from .compare import rows_match
 from .reference import ReferenceRecord
 
 
+# Recorded with every scored run. "any": a reordering of the predicted columns may
+# match (as in Spider's test-suite evaluation). Results scored under "position"
+# (runs before this rule) are not comparable without rescoring.
+COLUMN_ORDER = "any"
+
+
 @dataclass(frozen=True)
 class Score:
     correct: bool
@@ -36,4 +42,6 @@ def score_prediction(db_path: str | Path, pred_sql: str | None, reference: Refer
     if out.status != OK:
         return Score(False, False, out.status, out.error)
     expected = reference.outcome
-    return Score(rows_match(out.rows, out.ncols, expected.rows, expected.ncols, ordered=reference.ordered), True, OK)
+    matched = rows_match(out.rows, out.ncols, expected.rows, expected.ncols,
+                         ordered=reference.ordered, any_column_order=COLUMN_ORDER == "any")
+    return Score(matched, True, OK)

@@ -83,6 +83,53 @@ def test_ordered_requires_sequence():
     assert rows_match(R((2,), (1,)), 1, R((1,), (2,)), 1, ordered=False)
 
 
+def test_any_column_order_accepts_reordered_columns():
+    pred = R((2, "Chicago"), (4, "Los Angeles"))
+    reference = R(("Chicago", 2), ("Los Angeles", 4))
+    assert not rows_match(pred, 2, reference, 2, ordered=False)
+    assert rows_match(pred, 2, reference, 2, ordered=False, any_column_order=True)
+
+
+def test_any_column_order_still_requires_same_values():
+    pred = R((2, "Chicago"), (5, "Los Angeles"))
+    reference = R(("Chicago", 2), ("Los Angeles", 4))
+    assert not rows_match(pred, 2, reference, 2, ordered=False, any_column_order=True)
+    assert not rows_match(R((1, 2, 3)), 3, R((1, 2)), 2, ordered=False, any_column_order=True)
+
+
+def test_any_column_order_keeps_row_order_when_ordered():
+    reference = R(("a", 1), ("b", 2))
+    assert rows_match(R((1, "a"), (2, "b")), 2, reference, 2, ordered=True, any_column_order=True)
+    assert not rows_match(R((2, "b"), (1, "a")), 2, reference, 2, ordered=True, any_column_order=True)
+
+
+def test_any_column_order_needs_one_order_for_all_rows():
+    # Each row matches under some order, but no single column order fits every row.
+    pred = R((1, 2), (4, 3))
+    reference = R((1, 2), (3, 4))
+    assert not rows_match(pred, 2, reference, 2, ordered=True, any_column_order=True)
+
+
+def test_any_column_order_with_equal_columns_and_duplicates():
+    pred = R((1, 1, "x"), (1, 1, "x"), (2, 2, "y"))
+    reference = R(("x", 1, 1), ("y", 2, 2), ("x", 1, 1))
+    assert rows_match(pred, 3, reference, 3, ordered=False, any_column_order=True)
+
+
+def test_any_column_order_wide_results_are_fast():
+    import time
+
+    n = 12  # 12! orders: brute force would take far too long
+    rows = [tuple(r * n + c for c in range(n)) for r in range(5)]
+    reference = R(*rows)
+    reversed_pred = R(*(tuple(reversed(r)) for r in rows))
+    almost = R(*(tuple(reversed(r)) for r in rows[:-1]), tuple(range(100, 100 + n)))
+    started = time.monotonic()
+    assert rows_match(reversed_pred, n, reference, n, ordered=False, any_column_order=True)
+    assert not rows_match(almost, n, reference, n, ordered=False, any_column_order=True)
+    assert time.monotonic() - started < 1.0
+
+
 def test_mixed_types_in_one_column_do_not_crash():
     pred = R((1,), ("1",), (None,), (b"x",))
     reference = R((None,), (b"x",), ("1",), (1.0,))
